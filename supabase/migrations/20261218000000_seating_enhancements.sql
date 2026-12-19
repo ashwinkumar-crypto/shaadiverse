@@ -1,5 +1,11 @@
 begin;
 
+alter table public.tables drop constraint if exists tables_id_check;
+alter table public.tables add constraint tables_id_check check (id between 1 and 50);
+insert into public.tables (id)
+select generate_series(41,50)
+on conflict (id) do nothing;
+
 create table if not exists public.temperature_zones (
   id text primary key check (id in ('stage', 'middle', 'last')),
   label text not null,
@@ -28,8 +34,8 @@ create table if not exists public.hall_table_config (
   distance_from_entry integer not null default 0 check (distance_from_entry >= 0),
   route_description text,
   updated_at timestamptz not null default now(),
-  check (cardinality(accessible_seat_numbers) <= 10),
-  check (accessible_seat_numbers <@ array[1,2,3,4,5,6,7,8,9,10]::integer[])
+  check (cardinality(accessible_seat_numbers) <= 8),
+  check (accessible_seat_numbers <@ array[1,2,3,4,5,6,7,8]::integer[])
 );
 
 insert into public.hall_table_config (table_id, zone_id)
@@ -243,7 +249,7 @@ begin
     raise exception 'Duplicate seats are not allowed';
   end if;
   select array_agg(x order by x) into sorted_seats from unnest(p_seats) x;
-  if exists (select 1 from unnest(sorted_seats) x where x / 100 not between 1 and 40 or x % 100 not between 1 and 10) then
+  if exists (select 1 from unnest(sorted_seats) x where x / 100 not between 1 and 50 or x % 100 not between 1 and 8) then
     raise exception 'One or more selected seats are invalid';
   end if;
   if cardinality(coalesce(p_guest_names, '{}')) not in (0, cardinality(sorted_seats)) then
@@ -498,7 +504,7 @@ begin
   select min(table_id), count(distinct table_id) into requester_table, target_count
     from public.seats where booking_id = requester.id;
   if target_count <> 1 or (select count(*) from public.seats where booking_id = requester.id) > 10 then
-    raise exception 'Exchanges are available for bookings seated at one table with up to 10 guests';
+    raise exception 'Exchanges are available for bookings seated at one table with up to 8 guests';
   end if;
   if (select count(distinct booking_id) from public.seats where table_id = requester_table) <> 1 then
     raise exception 'This booking shares its table with another family and cannot be exchanged as a whole table';
@@ -513,7 +519,7 @@ begin
   if not found then raise exception 'The selected table is not occupied by another family'; end if;
   if requester.side <> target.side then raise exception 'Tables can only be exchanged within the same wedding side'; end if;
   if cardinality(coalesce(p_suggested_tables, '{}')) > 10
-     or exists (select 1 from unnest(coalesce(p_suggested_tables, '{}')) t where t not between 1 and 40) then
+     or exists (select 1 from unnest(coalesce(p_suggested_tables, '{}')) t where t not between 1 and 50) then
     raise exception 'Suggested tables must be valid hall tables';
   end if;
   if exists (
@@ -642,8 +648,8 @@ begin
   end if;
   select count(*) into requester_count from public.seats where booking_id = requester_booking.id;
   select count(*) into target_count from public.seats where booking_id = target_booking.id;
-  if requester_count not between 1 and 10 or target_count not between 1 and 10 then
-    raise exception 'Both families must occupy exactly one table of up to 10 guests';
+  if requester_count not between 1 and 8 or target_count not between 1 and 8 then
+    raise exception 'Both families must occupy exactly one table of up to 8 guests';
   end if;
   if requester_count <> (select count(*) from public.individual_guests where booking_id = requester_booking.id)
      or target_count <> (select count(*) from public.individual_guests where booking_id = target_booking.id) then
@@ -686,7 +692,7 @@ begin
       case when coalesce((select wheelchair_required from public.booking_preferences where booking_id = requester_booking.id), false)
              and available.seat = any(coalesce((select accessible_seat_numbers from public.hall_table_config where table_id = request_row.target_table_id), '{}'))
            then 0 else 1 end as priority
-    from generate_series(1, 10) as available(seat)
+    from generate_series(1, 8) as available(seat)
     order by priority, available.seat
     limit requester_count
   ) selected_seats;
@@ -696,7 +702,7 @@ begin
       case when coalesce((select wheelchair_required from public.booking_preferences where booking_id = target_booking.id), false)
              and available.seat = any(coalesce((select accessible_seat_numbers from public.hall_table_config where table_id = target_destination), '{}'))
            then 0 else 1 end as priority
-    from generate_series(1, 10) as available(seat)
+    from generate_series(1, 8) as available(seat)
     order by priority, available.seat
     limit target_count
   ) selected_seats;
@@ -769,8 +775,8 @@ begin
     select array_agg(value::integer order by ordinality)
       into proposal_seats
       from jsonb_array_elements_text(booking_payload -> 'seats') with ordinality;
-    if coalesce(cardinality(proposal_seats), 0) not between 1 and 10 then
-      raise exception 'A solver proposal must seat between 1 and 10 guests at one table';
+    if coalesce(cardinality(proposal_seats), 0) not between 1 and 8 then
+      raise exception 'A solver proposal must seat between 1 and 8 guests at one table';
     end if;
     saved_booking := public.save_booking(
       booking_payload ->> 'family',

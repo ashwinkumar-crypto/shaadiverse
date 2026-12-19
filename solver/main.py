@@ -44,7 +44,7 @@ app.add_middleware(
 
 
 class TableOption(BaseModel):
-    id: int = Field(ge=1, le=40)
+    id: int = Field(ge=1, le=50)
     side: Literal["Bride", "Groom"]
     zone_id: Literal["stage", "middle", "last"]
     temperature_c: float
@@ -86,7 +86,7 @@ class NewBooking(BaseModel):
 
 class SolveRequest(BaseModel):
     booking: NewBooking
-    tables: list[TableOption] = Field(min_length=1, max_length=40)
+    tables: list[TableOption] = Field(min_length=1, max_length=50)
     separate_families: list[SeparatePair] = Field(default_factory=list)
     separate_guests: list[SeparatePair] = Field(default_factory=list)
     alternatives: int = Field(default=3, ge=1, le=5)

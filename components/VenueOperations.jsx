@@ -21,7 +21,7 @@ function readConfig() {
 }
 
 function parseTables(value) {
-  const values = String(value || "").split(/[,;\s]+/).map((item) => Number(item)).filter((item) => Number.isInteger(item) && item >= 1 && item <= 40);
+  const values = String(value || "").split(/[,;\s]+/).map((item) => Number(item)).filter((item) => Number.isInteger(item) && item >= 1 && item <= 50);
   return [...new Set(values)].sort((a, b) => a - b);
 }
 

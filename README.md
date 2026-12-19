@@ -1,6 +1,6 @@
 # Wedding RSVP setup
 
-The original React RSVP, 40-table/400-seat map, bride/groom split, Supabase booking function, admin login, booking management, and CSV export remain in place.
+The React RSVP provides a 50-table/400-seat map (8 seats per table), bride/groom split, Supabase booking function, admin login, booking management, and CSV export.
 
 ## Database
 
@@ -24,7 +24,7 @@ The accessibility map intentionally starts unverified. An admin must measure and
 
 `public/banquet_hall_viewer.html` is copied from the supplied viewer and extended only with a narrow chair-name message bridge. The uploaded source file is untouched. Its embedded GLB is byte-for-byte identical to the separate `.glb` asset. The iframe has scripts enabled but no same-origin access, so the viewer cannot read the app's Supabase session.
 
-The supplied GLB contains 50 table objects with 8 chair nodes each. The existing RSVP remains 40 tables with 10 seats each (400 guests). Seat-level view works for the model's named chairs, but logical table booking mappings do not match one-to-one; verify the physical mapping before enabling 3D booking interactions or wheelchair allocation.
+The supplied GLB contains 50 table objects with 8 chair nodes each. The RSVP map is configured for 50 tables and 8 seats per table (400 guests). Seat-level view works for the model's named chairs, but logical table booking mappings do not match one-to-one; verify the physical mapping before enabling 3D database seat selection or wheelchair allocation.
 
 ## OR-Tools FastAPI service
 
@@ -44,7 +44,7 @@ The `/solve` endpoint checks the caller's Supabase session and admin membership 
 
 ## Visual table exchange and WhatsApp
 
-The exchange panel displays the live 40-table map. A family verifies its booking reference and contact number, clicks an occupied table, reviews the family/occupancy/temperature/accessibility preview, and submits a request. The database creates a pending exchange and a private WhatsApp notification queue entry in one transaction. The receiving family follows the request-reference link and must verify its own booking reference and phone before accepting or declining. The URL contains no booking IDs, phone numbers, or family data.
+The exchange panel displays the live 50-table map. A family verifies its booking reference and contact number, clicks an occupied table, reviews the family/occupancy/temperature/accessibility preview, and submits a request. The database creates a pending exchange and a private WhatsApp notification queue entry in one transaction. The receiving family follows the request-reference link and must verify its own booking reference and phone before accepting or declining. The URL contains no booking IDs, phone numbers, or family data.
 
 The receiving family's acceptance locks and revalidates both bookings and tables, verifies individual guest records, side separation, table capacity, and accessible seating, then moves both families' real seat assignments atomically. It records seat labels and exchange history and queues separate confirmation messages for both families. The real-time Supabase subscription refreshes the 2D and mapped 3D views.
 

@@ -1,6 +1,6 @@
 create table admins (user_id uuid primary key references auth.users);
-create table tables (id int primary key check (id between 1 and 40), locked boolean not null default false, locked_for text);
-insert into tables (id) select generate_series(1,40);
+create table tables (id int primary key check (id between 1 and 50), locked boolean not null default false, locked_for text);
+insert into tables (id) select generate_series(1,50);
 create table bookings (
   id uuid primary key default gen_random_uuid(),
   code text unique not null default 'WED-' || upper(substr(replace(gen_random_uuid()::text,'-',''),1,8)),
@@ -44,7 +44,7 @@ begin
   foreach s in array p_seats loop
     select * into t from tables where id = s/100;
     if not found then raise exception 'Unknown table'; end if;
-    if (p_side='Bride') <> (t.id <= 20) then raise exception 'Table % is not on the % side', t.id, p_side; end if;
+    if (p_side='Bride') <> (t.id <= 25) then raise exception 'Table % is not on the % side', t.id, p_side; end if;
     if t.locked and not is_admin() and lower(coalesce(t.locked_for,'')) <> lower(trim(p_family))
       then raise exception 'Table % is locked', t.id; end if;
     insert into seats values (t.id, s%100, b.id);

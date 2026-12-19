@@ -15,13 +15,20 @@ const WHATSAPP_API_URL = import.meta.env.VITE_WHATSAPP_API_URL?.trim();
 const HALL_GLB_URL = import.meta.env.VITE_HALL_GLB_URL?.trim() || "/banquet_hall_deck2_wooden_floor.glb";
 const isConfigured = Boolean(SUPABASE_URL && SUPABASE_ANON_KEY);
 const db = isConfigured ? createClient(SUPABASE_URL, SUPABASE_ANON_KEY) : null;
-const TABLES = Array.from({ length: 40 }, (_, i) => i + 1);
-const SEATING_ROWS = "ABCDE".split("");
+const TABLES = Array.from({ length: 50 }, (_, i) => i + 1);
+const SEATING_ROWS = "ABCDEFG".split("");
 const two = (n) => String(n).padStart(2, "0");
 const sid = (n) => `T${two(Math.floor(n / 100))}-S${two(n % 100)}`;
 const C = { free: "#2e7d4f", taken: "#b3261e", mine: "#d4a938", off: "#9a9590" };
+const connectionErrorMessage = (error) => {
+  const detail = error?.message || String(error || "");
+  if (/failed to fetch|fetch failed|networkerror|dns|name does not exist|name not resolved/i.test(detail)) {
+    return "Database connection failed. The configured Supabase URL may be incorrect, deleted, paused, or unreachable. Check VITE_SUPABASE_URL in .env and your internet/DNS settings.";
+  }
+  return detail || "Database connection failed.";
+};
 const tableWeatherReport = (tableId, baseTemperature = 24) => {
-  const localId = tableId <= 20 ? tableId : tableId - 20;
+  const localId = tableId <= 25 ? tableId : tableId - 25;
   const row = Math.floor((localId - 1) / 4);
   const column = (localId - 1) % 4;
   const corner = (row === 0 || row === 4) && (column === 0 || column === 3);
@@ -66,7 +73,6 @@ function SeatTable({ table, state, onSeat, selected, onFocus, onView, config, zo
               type="button"
               className={`seat ${seatState}${accessible ? " accessible-seat" : ""}`}
               style={{ left: `${50 + Math.cos(angle) * 39}%`, top: `${50 + Math.sin(angle) * 39}%` }}
-              disabled={seatState !== "free" && seatState !== "mine"}
               aria-label={`${sid(number)} ${seatState}${accessible ? ", accessible seat" : ""}`}
               title={`${sid(number)} · ${seatState}${accessible ? " · wheelchair accessible" : ""}`}
               onClick={() => { onSeat(number); onView(table, i + 1); }}
@@ -130,6 +136,8 @@ function App() {
   const [exchangeSelectedTable, setExchangeSelectedTable] = useState(null);
   const [exchangePreview, setExchangePreview] = useState(null);
   const [exchangeBusy, setExchangeBusy] = useState(false);
+  const [showExchangeTables, setShowExchangeTables] = useState(false);
+  const [showExchangeWhatsApp, setShowExchangeWhatsApp] = useState(false);
   const [linkedExchangeRef] = useState(() => new URLSearchParams(window.location.search).get("exchange") || "");
   const [exchangeInbox, setExchangeInbox] = useState([]);
   const [exchangePasses, setExchangePasses] = useState([]);
@@ -149,84 +157,92 @@ function App() {
   const [venueWeatherStatus, setVenueWeatherStatus] = useState("");
 
   const load = async () => {
-    if (awsEnabled()) {
-      await awsHandleCallback();
-      setAwsStatus(await awsApi.status().catch((error) => ({ error: error.message })));
-      return;
-    }
-    const [s, t, a, config, zoneRows] = await Promise.all([
-      db.from("seats").select(),
-      db.from("tables").select().order("id"),
-      db.rpc("is_admin"),
-      db.from("hall_table_config").select().order("table_id"),
-      db.from("temperature_zones").select().order("id"),
-    ]);
-    if (s.error || t.error) {
-      setMsg(s.error?.message || t.error?.message || "Could not load the hall. Check your connection and refresh.");
-      return;
-    }
-    setSeats(s.data || []);
-    setTables(t.data || []);
-    setAdmin(!!a.data);
-    if (config.error || zoneRows.error) {
-      setFeatureSetupError("Apply the seating enhancements migration to enable temperature, accessibility, exchanges, passes, and 3D mapping.");
-      setTableConfig([]);
-      setZones([]);
-    } else {
-      setFeatureSetupError("");
-      setTableConfig(config.data || []);
-      setZones(zoneRows.data || []);
-    }
-    if (a.error) {
-      setMsg(a.error.message);
-      return;
-    }
-    if (a.data && (config.error || zoneRows.error)) {
-      const { data: bookingsOnly, error } = await db.from("bookings").select().order("created_at");
-      if (error) {
-        setMsg(error.message);
+    try {
+      if (awsEnabled()) {
+        await awsHandleCallback();
+        setAwsStatus(await awsApi.status().catch((error) => ({ error: error.message })));
         return;
       }
-      setBookings(bookingsOnly || []);
-    } else if (a.data) {
-      const [b, guests, preferences, constraints, exchanges, history, savedProposals, notifications] = await Promise.all([
-        db.from("bookings").select().order("created_at"),
-        db.from("individual_guests").select().order("booking_id").order("ordinal"),
-        db.from("booking_preferences").select(),
-        db.from("family_constraints").select().order("created_at"),
-        db.from("exchange_requests").select().order("created_at", { ascending: false }),
-        db.from("exchange_history").select().order("completed_at", { ascending: false }),
-        db.from("seating_proposals").select().order("created_at", { ascending: false }),
-        db.from("whatsapp_notifications").select().order("created_at", { ascending: false }),
+      const [s, t, a, config, zoneRows] = await Promise.all([
+        db.from("seats").select(),
+        db.from("tables").select().order("id"),
+        db.rpc("is_admin"),
+        db.from("hall_table_config").select().order("table_id"),
+        db.from("temperature_zones").select().order("id"),
       ]);
-      const failure = [b, guests, preferences, constraints, exchanges, history, savedProposals, notifications].find((result) => result.error);
-      if (failure) {
-        setMsg(failure.error.message);
+      if (s.error || t.error) {
+        const databaseError = s.error || t.error;
+        const missingTable = /could not find the table|schema cache|relation .* does not exist/i.test(databaseError?.message || "");
+        setMsg(missingTable
+          ? "Database setup is incomplete: required Supabase tables are missing. Apply schema.sql and the seating migrations in the Supabase SQL Editor, then wait for the schema cache to reload."
+          : connectionErrorMessage(databaseError) || "Could not load the hall. Check your connection and refresh.");
         return;
       }
-      setBookings(b.data || []);
-      setGuestRows(guests.data || []);
-      setBookingPreferences(preferences.data || []);
-      setFamilyConstraints(constraints.data || []);
-      setExchangeRequests(exchanges.data || []);
-      setExchangeHistory(history.data || []);
-      setProposals(savedProposals.data || []);
-      setWhatsappNotifications(notifications.data || []);
-    } else {
-      setBookings([]);
+      setSeats(s.data || []);
+      setTables(t.data || []);
+      setAdmin(!!a.data);
+      if (config.error || zoneRows.error) {
+        setFeatureSetupError("Apply the seating enhancements migration to enable temperature, accessibility, exchanges, passes, and 3D mapping.");
+        setTableConfig([]);
+        setZones([]);
+      } else {
+        setFeatureSetupError("");
+        setTableConfig(config.data || []);
+        setZones(zoneRows.data || []);
+      }
+      if (a.error) {
+        setMsg(connectionErrorMessage(a.error));
+        return;
+      }
+      if (a.data && (config.error || zoneRows.error)) {
+        const { data: bookingsOnly, error } = await db.from("bookings").select().order("created_at");
+        if (error) {
+          setMsg(connectionErrorMessage(error));
+          return;
+        }
+        setBookings(bookingsOnly || []);
+      } else if (a.data) {
+        const [b, guests, preferences, constraints, exchanges, history, savedProposals, notifications] = await Promise.all([
+          db.from("bookings").select().order("created_at"),
+          db.from("individual_guests").select().order("booking_id").order("ordinal"),
+          db.from("booking_preferences").select(),
+          db.from("family_constraints").select().order("created_at"),
+          db.from("exchange_requests").select().order("created_at", { ascending: false }),
+          db.from("exchange_history").select().order("completed_at", { ascending: false }),
+          db.from("seating_proposals").select().order("created_at", { ascending: false }),
+          db.from("whatsapp_notifications").select().order("created_at", { ascending: false }),
+        ]);
+        const failure = [b, guests, preferences, constraints, exchanges, history, savedProposals, notifications].find((result) => result.error);
+        if (failure) {
+          setMsg(connectionErrorMessage(failure.error));
+          return;
+        }
+        setBookings(b.data || []);
+        setGuestRows(guests.data || []);
+        setBookingPreferences(preferences.data || []);
+        setFamilyConstraints(constraints.data || []);
+        setExchangeRequests(exchanges.data || []);
+        setExchangeHistory(history.data || []);
+        setProposals(savedProposals.data || []);
+        setWhatsappNotifications(notifications.data || []);
+      } else {
+        setBookings([]);
+      }
+    } catch (error) {
+      setMsg(connectionErrorMessage(error));
     }
   };
   useEffect(() => {
     if (awsEnabled()) {
-      awsHandleCallback().then(load).catch((error) => setMsg(error.message));
+      awsHandleCallback().then(load).catch((error) => setMsg(connectionErrorMessage(error)));
       return undefined;
     }
-    load();
+    load().catch((error) => setMsg(connectionErrorMessage(error)));
     const ch = db.channel("hall").on("postgres_changes", { event: "*", schema: "public" }, load).subscribe((s) => s === "SUBSCRIBED" && load());
     const token = new URLSearchParams(window.location.search).get("verify");
     if (token) {
       db.rpc("verify_seating_pass", { p_token: token }).then(({ data, error }) => {
-        if (error) setMsg(error.message);
+        if (error) setMsg(connectionErrorMessage(error));
         else setVerifyResult(data || { valid: false });
       });
     }
@@ -269,10 +285,10 @@ function App() {
   const chairNameForTable = (tableId, seatNumber = 1) => {
     const mappedChair = Object.entries(configFor(tableId)?.glb_seat_objects || {}).find(([seat]) => Number(seat) === Number(seatNumber))?.[1];
     if (mappedChair && /^Table_[LR]\d+_Chair_\d+$/.test(mappedChair)) return mappedChair;
-    const sideIndex = tableId <= 20 ? tableId - 1 : tableId - 21;
-    const side = tableId <= 20 ? "L" : "R";
-    const row = Math.floor(sideIndex / 4);
-    const column = (sideIndex % 4) + 1;
+    const sideIndex = tableId <= 25 ? tableId - 1 : tableId - 26;
+    const side = tableId <= 25 ? "L" : "R";
+    const row = Math.floor(sideIndex / 5);
+    const column = (sideIndex % 5) + 1;
     return `Table_${side}${(row + 1) * 10 + column}_Chair_${seatNumber}`;
   };
   const openTableView = (tableId, seatNumber = 1) => {
@@ -296,7 +312,7 @@ function App() {
     if (venueComfortConfig.coldTables?.includes(tableId)) return "cold";
     return null;
   };
-  const wrongSide = (t) => (form.side === "Bride") !== t <= 20;
+  const wrongSide = (t) => (form.side === "Bride") !== t <= 25;
   const state = (n) => {
     if (picked.includes(n)) return "mine";
     if (taken.has(n) && taken.get(n) !== edit) return "taken";
@@ -330,7 +346,7 @@ function App() {
   const set = (k) => (e) => {
     const value = e.target.type === "checkbox" ? e.target.checked : e.target.value;
     setForm((current) => ({ ...current, [k]: value }));
-    if (k === "side") { setPicked([]); setOpen(e.target.value === "Bride" ? 1 : 21); }
+    if (k === "side") { setPicked([]); setOpen(e.target.value === "Bride" ? 1 : 26); }
     if (k === "people") {
       const count = Math.max(1, Math.min(50, Number(e.target.value) || 1));
       setForm((current) => ({ ...current, people: count }));
@@ -371,9 +387,11 @@ function App() {
     setBusy(false);
     if (error) { setMsg(error.message); return load(); }
     if (!edit) {
+      setDone({ ...data, seats: valid, passes: [] });
       const { data: passes, error: passError } = await db.rpc("get_booking_passes", { p_code: data.code, p_phone: form.phone });
-      setDone({ ...data, seats: valid, passes: passError ? [] : passes || [] });
-      if (passError) setMsg(`Booking confirmed. Digital passes could not be loaded: ${passError.message}`);
+      setDone((current) => ({ ...current, passes: passError ? [] : passes || [] }));
+      if (passError) setMsg(`RSVP confirmed. Digital passes could not be loaded: ${passError.message}`);
+      else setMsg("RSVP confirmed.");
     }
     reset();
     await load();
@@ -430,9 +448,9 @@ function App() {
       return `Exchange saved, but WhatsApp could not be reached: ${error.message}`;
     }
   };
-  const checkExchangeInbox = async () => {
+  const checkExchangeInbox = async (bookingCode = exchangeAuth.code) => {
     const { data, error } = await db.rpc("read_exchange_requests", {
-      p_booking_code: exchangeAuth.code,
+      p_booking_code: bookingCode,
       p_phone: exchangeAuth.phone,
     });
     if (error) {
@@ -442,7 +460,7 @@ function App() {
     setExchangeInbox(data || []);
     if ((data || []).some((request) => request.status === "completed")) {
       const { data: passes, error: passError } = await db.rpc("get_booking_passes", {
-        p_code: exchangeAuth.code,
+        p_code: bookingCode,
         p_phone: exchangeAuth.phone,
       });
       if (passError) setMsg(`Exchange completed; updated seating passes could not be loaded: ${passError.message}`);
@@ -450,31 +468,48 @@ function App() {
     }
   };
   const authenticateExchangeBooking = async () => {
-    if (!exchangeAuth.code.trim() || exchangeAuth.phone.replace(/\D/g, "").length < 7) {
-      return setMsg("Enter your booking reference and verified contact number.");
+    if (exchangeAuth.phone.replace(/\D/g, "").length < 7) {
+      setShowExchangeTables(false);
+      return setMsg("Enter your verified WhatsApp contact number.");
     }
     setExchangeBusy(true);
-    const { data, error } = await db.rpc("get_exchange_booking", {
-      p_booking_code: exchangeAuth.code.trim(),
-      p_phone: exchangeAuth.phone.trim(),
-    });
+    const { data, error } = await db.rpc("get_exchange_booking_by_phone", { p_phone: exchangeAuth.phone.trim() });
     setExchangeBusy(false);
     if (error) {
       setExchangeBooking(null);
       setMsg(error.message);
       return;
     }
+    setExchangeAuth((current) => ({ ...current, code: data.booking_code || "" }));
     setExchangeBooking(data);
-    setExchangeSelectedTable(null);
     setExchangePreview(null);
+    setShowExchangeTables(true);
+    setShowExchangeWhatsApp(false);
     setMsg(`Booking verified for ${data.family}. Your current table is T${two(data.current_table)}.`);
-    await checkExchangeInbox();
+    await checkExchangeInbox(data.booking_code);
+    if (exchangeSelectedTable) {
+      const { data: preview, error: previewError } = await db.rpc("preview_table_exchange", {
+        p_booking_code: data.booking_code,
+        p_phone: exchangeAuth.phone.trim(),
+        p_target_table: exchangeSelectedTable,
+      });
+      if (previewError) setMsg(previewError.message);
+      else setExchangePreview(preview);
+    }
   };
   const selectExchangeTable = async (tableId) => {
+    if (!counts[tableId - 1]) {
+      setExchangeSelectedTable(null);
+      setExchangePreview(null);
+      setShowExchangeWhatsApp(false);
+      setMsg(`Table T${two(tableId)} is not booked. Requests are available only for booked tables.`);
+      return;
+    }
     setExchangeSelectedTable(tableId);
     setExchangePreview(null);
+    setShowExchangeWhatsApp(false);
     if (!exchangeBooking) {
-      setMsg("Verify your booking reference and contact number to preview an exchange.");
+      setMsg("Choose Request for this table, then enter your WhatsApp number.");
       return;
     }
     setExchangeBusy(true);
@@ -529,8 +564,7 @@ function App() {
       setMsg(error.message);
       return;
     }
-    const notificationStatus = await notifyExchange(data.request_reference);
-    setMsg(`${accept ? "Exchange completed atomically." : "Exchange declined; no seats changed."} ${notificationStatus}`);
+    setMsg(accept ? "Exchange completed atomically." : "Exchange declined; no seats changed.");
     setExchangeBusy(false);
     await checkExchangeInbox();
     if (data?.status === "completed") {
@@ -590,7 +624,7 @@ function App() {
     const matchingRule = (type) => familyRules.some((constraint) => constraint.constraint_type === type && normalizeFamily(constraint.family_a) === normalizeFamily(solverForm.family));
     const familyByTable = TABLES.map((tableId) => ({
       id: tableId,
-      side: tableId <= 20 ? "Bride" : "Groom",
+      side: tableId <= 25 ? "Bride" : "Groom",
       zone_id: configFor(tableId)?.zone_id || "middle",
       temperature_c: zoneFor(tableId)?.temperature_c ?? 24,
       available_seats: Math.max(0, 8 - counts[tableId - 1]),
@@ -714,8 +748,8 @@ function App() {
   };
 
   const counts = TABLES.map((t) => seats.filter((s) => s.table_id === t).length);
-  const bySide = (bride) => seats.filter((s) => (s.table_id <= 20) === bride).length;
-  const stats = [["Total capacity", 320], ["Total tables", 40], ["Confirmed guests", seats.length], ["Remaining seats", 320 - seats.length],
+  const bySide = (bride) => seats.filter((s) => (s.table_id <= 25) === bride).length;
+  const stats = [["Total capacity", 400], ["Total tables", 50], ["Confirmed guests", seats.length], ["Remaining seats", 400 - seats.length],
     ["Available tables", counts.filter((c, i) => !c && !tables[i]?.locked).length], ["Full tables", counts.filter((c) => c === 8).length],
     ["Partly filled", counts.filter((c) => c > 0 && c < 8).length], ["Bride side", bySide(true)], ["Groom side", bySide(false)]];
 
@@ -872,8 +906,8 @@ function App() {
               </div>
               <div className="table-rows">
                 {SEATING_ROWS.map((row, index) => {
-                  const brideTables = Array.from({ length: 4 }, (_, i) => index * 4 + i + 1);
-                  const groomTables = Array.from({ length: 4 }, (_, i) => 21 + index * 4 + i);
+                  const brideTables = Array.from({ length: 4 }, (_, i) => index * 4 + i + 1).filter((tableId) => tableId <= 25);
+                  const groomTables = Array.from({ length: 4 }, (_, i) => 26 + index * 4 + i).filter((tableId) => tableId <= 50);
                   return (
                     <div className="seat-row" key={row}>
                       <span className="row-label" aria-label={`Row ${row}`}>{row}</span>
@@ -903,40 +937,30 @@ function App() {
         </section>
         <section className="card exchange-panel">
           <h2>Family table exchange</h2>
-          <p>Verify your booking, choose another occupied table directly on the 40-table map, then send a consent-based request. Neither family moves unless the receiving family accepts.</p>
-          <div className="exchange-fields">
-            <label>Booking reference<input value={exchangeAuth.code} onChange={(event) => {
-              setExchangeAuth({ ...exchangeAuth, code: event.target.value });
-              setExchangeBooking(null);
-              setExchangePreview(null);
-            }} placeholder="WED-XXXXXXXX" /></label>
-            <label>Verified contact number<input type="tel" value={exchangeAuth.phone} onChange={(event) => {
-              setExchangeAuth({ ...exchangeAuth, phone: event.target.value });
-              setExchangeBooking(null);
-              setExchangePreview(null);
-            }} /></label>
-          </div>
+          <p>Choose a table from the 50-table map, then provide your WhatsApp number only if you want to send an exchange request.</p>
           <div className="row">
-            <button disabled={exchangeBusy} onClick={authenticateExchangeBooking}>{exchangeBusy ? "Checking..." : "Verify booking"}</button>
-            <button disabled={!exchangeBooking || exchangeBusy} onClick={checkExchangeInbox}>Refresh exchange inbox</button>
-            <button disabled={!exchangeBooking} onClick={async () => setExchangePasses(await getPasses(exchangeAuth.code, exchangeAuth.phone))}>Reload digital passes</button>
+            <button type="button" onClick={() => setShowExchangeTables((visible) => !visible)}>
+              {showExchangeTables ? "Hide the tables" : "Select the tables"}
+            </button>
+            {exchangeBooking && <button disabled={exchangeBusy} onClick={checkExchangeInbox}>Refresh exchange inbox</button>}
+            {exchangeBooking && <button onClick={async () => setExchangePasses(await getPasses(exchangeAuth.code, exchangeAuth.phone))}>Reload digital passes</button>}
           </div>
-          {linkedExchangeRef && <p className="setup-notice">You opened exchange request {linkedExchangeRef}. Verify the booking reference and contact number above to review it securely.</p>}
+          {linkedExchangeRef && <p className="setup-notice">You opened exchange request {linkedExchangeRef}. Select the request and enter your WhatsApp number to review it securely.</p>}
           {exchangeBooking && <div className="exchange-current-booking">
             <strong>{exchangeBooking.family}</strong>
             <span>Your current table: T{two(exchangeBooking.current_table)}</span>
             <span>{exchangeBooking.guest_count} guests · {exchangeBooking.seats?.join(", ") || "seat numbers unavailable"}</span>
             <span>{exchangeBooking.zone_label || tableZoneFor(exchangeBooking.current_table).label}{exchangeBooking.temperature_c != null ? ` · ${exchangeBooking.temperature_c}°C` : ` · ${tableZoneFor(exchangeBooking.current_table).temperature_c.toFixed(1)}°C`}</span>
           </div>}
-          <div className="exchange-map-shell">
+          {showExchangeTables && <div className="exchange-map-shell">
             <div className="exchange-map-legend">
               <span><i className="available" />Available</span><span><i className="occupied" />Occupied</span>
               <span><i className="current" />Your table</span><span>Click a table for details</span>
             </div>
             <div className="exchange-map">
               {SEATING_ROWS.map((row, index) => {
-                const brideTables = Array.from({ length: 4 }, (_, i) => index * 4 + i + 1);
-                const groomTables = Array.from({ length: 4 }, (_, i) => 21 + index * 4 + i);
+                const brideTables = Array.from({ length: 4 }, (_, i) => index * 4 + i + 1).filter((tableId) => tableId <= 25);
+                const groomTables = Array.from({ length: 4 }, (_, i) => 26 + index * 4 + i).filter((tableId) => tableId <= 50);
                 return <div className="exchange-map-row" key={row}>
                   <span className="row-label">{row}</span>
                   <div className="exchange-map-side">{brideTables.map((tableId) => {
@@ -967,12 +991,21 @@ function App() {
                 </div>;
               })}
             </div>
-          </div>
+          </div>}
           {exchangeSelectedTable && <div className="exchange-table-info" aria-live="polite">
             <h3>Table T{two(exchangeSelectedTable)}</h3>
             <p>Occupancy: {counts[exchangeSelectedTable - 1] || 0}/8 · Available seats: {8 - (counts[exchangeSelectedTable - 1] || 0)}</p>
             <p>Temperature: {tableZoneFor(exchangeSelectedTable).label} · {tableZoneFor(exchangeSelectedTable).temperature_c.toFixed(1)}°C</p>
-            {!exchangeBooking && <p>Verify your booking to check exchange eligibility.</p>}
+            {!exchangeBooking && exchangeSelectedTable !== exchangeBooking?.current_table && !showExchangeWhatsApp &&
+              <button type="button" onClick={() => setShowExchangeWhatsApp(true)}>Request T{two(exchangeSelectedTable)}</button>}
+            {!exchangeBooking && showExchangeWhatsApp && <div className="exchange-fields">
+              <label>WhatsApp number for this request
+                <input type="tel" value={exchangeAuth.phone} onChange={(event) => setExchangeAuth({ ...exchangeAuth, phone: event.target.value })} placeholder="+91..." />
+              </label>
+              <button type="button" disabled={exchangeBusy} onClick={authenticateExchangeBooking}>
+                {exchangeBusy ? "Checking..." : "Continue with WhatsApp"}
+              </button>
+            </div>}
             {exchangeBooking && exchangeSelectedTable === exchangeBooking.current_table && <p>This is your current table, not a destination.</p>}
             {exchangeBusy && <p>Checking this table...</p>}
             {exchangePreview && <>
@@ -1043,9 +1076,9 @@ function App() {
         ))}</div>
         <section className="admin-section">
           <h2>3D hall and GLB mapping</h2>
-          <p>The supplied banquet hall model is loaded locally. Map exact GLB node names to the 40 RSVP tables below. The model has 8 chair nodes per table and the RSVP system is configured for 8 seats per table.</p>
+          <p>The supplied banquet hall model is loaded locally. Map exact GLB node names to the 50 RSVP tables below. The model has 8 chair nodes per table and the RSVP system is configured for 8 seats per table.</p>
           {HALL_GLB_URL ? <Suspense fallback={<p className="glb-viewer-message">Loading GLB integration…</p>}>
-              <HallGlbViewer src={HALL_GLB_URL} tableConfig={tableConfig} zones={zones} heatmap={heatmap} onSelect={setOpen} />
+              <HallGlbViewer src={HALL_GLB_URL} tableConfig={tableConfig} zones={zones} heatmap={heatmap} onSelect={setOpen} onSeatSelect={(tableId, seatNumber) => openTableView(tableId, seatNumber)} />
             </Suspense> :
             <p className="glb-viewer-message">The supplied hall model URL could not be resolved. Check VITE_HALL_GLB_URL.</p>}
           <div className="focused-table-info">
@@ -1208,7 +1241,7 @@ function App() {
               const tableFamilies = bookings.filter((booking) => seatsOf(booking.id).some((seat) => Math.floor(seat / 100) === tableId));
               const config = configFor(tableId);
               return <tr key={tableId}>
-                <td>T{two(tableId)}</td><td>{tableId <= 20 ? "Bride" : "Groom"}</td><td>{zoneFor(tableId)?.label || "—"}</td>
+                <td>T{two(tableId)}</td><td>{tableId <= 25 ? "Bride" : "Groom"}</td><td>{zoneFor(tableId)?.label || "—"}</td>
                 <td>{zoneFor(tableId)?.temperature_c ?? "—"}</td><td>{counts[tableId - 1]}/8</td>
                 <td>{tableFamilies.map((booking) => booking.family).join(", ") || "—"}</td>
                 <td>{(config?.accessible_seat_numbers || []).map((seat) => `S${two(seat)}`).join(", ") || "Not configured"}</td>

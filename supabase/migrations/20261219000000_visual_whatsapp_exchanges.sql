@@ -98,6 +98,29 @@ end
 $$;
 grant execute on function public.get_exchange_booking(text, text) to anon, authenticated;
 
+create or replace function public.get_exchange_booking_by_phone(p_phone text)
+returns jsonb language plpgsql security definer
+set search_path = public, pg_temp
+as $$
+declare
+  booking_row public.bookings;
+  result jsonb;
+  match_count integer;
+begin
+  select count(*) into match_count
+  from public.bookings
+  where regexp_replace(phone, '[^0-9]', '', 'g') = regexp_replace(coalesce(p_phone, ''), '[^0-9]', '', 'g');
+  if match_count = 0 then raise exception 'No booking matches this WhatsApp number'; end if;
+  if match_count > 1 then raise exception 'More than one booking matches this WhatsApp number'; end if;
+  select * into booking_row
+  from public.bookings
+  where regexp_replace(phone, '[^0-9]', '', 'g') = regexp_replace(coalesce(p_phone, ''), '[^0-9]', '', 'g');
+  result := public.get_exchange_booking(booking_row.code, p_phone);
+  return jsonb_set(result, '{booking_code}', to_jsonb(booking_row.code), true);
+end;
+$$;
+grant execute on function public.get_exchange_booking_by_phone(text) to anon, authenticated;
+
 create or replace function public.preview_table_exchange(
   p_booking_code text,
   p_phone text,
@@ -129,7 +152,7 @@ begin
   where upper(code) = upper(trim(p_booking_code))
     and regexp_replace(phone, '[^0-9]', '', 'g') = regexp_replace(coalesce(p_phone, ''), '[^0-9]', '', 'g');
   if not found then raise exception 'Booking reference or contact number did not match'; end if;
-  if p_target_table not between 1 and 40 then raise exception 'Select a table on the seating map'; end if;
+  if p_target_table not between 1 and 50 then raise exception 'Select a table on the seating map'; end if;
 
   select min(table_id), count(*), count(distinct table_id)
     into requester_table, requester_count, requester_table_count
@@ -160,15 +183,15 @@ begin
   select array_agg('T' || lpad(s.table_id::text, 2, '0') || '-S' || lpad(s.seat::text, 2, '0') order by s.seat)
     into target_seats from public.seats s where s.table_id = p_target_table;
 
-  if requester_count not between 1 and 10 or requester_table is null or requester_table_count <> 1 then
-    eligible := false; reason := 'Your booking must have 1–10 guests assigned to a single table.';
+  if requester_count not between 1 and 8 or requester_table is null or requester_table_count <> 1 then
+    eligible := false; reason := 'Your booking must have 1â€“8 guests assigned to a single table.';
   elsif target.id is null or target_family_count = 0 then
     eligible := false; reason := 'Select an occupied table assigned to another family.';
   elsif target_family_count <> 1 then
     eligible := false; reason := 'This table is shared by multiple families and cannot be exchanged as a whole.';
   elsif p_target_table = requester_table then
     eligible := false; reason := 'This is already your current table.';
-  elsif target_count not between 1 and 10 then
+  elsif target_count not between 1 and 8 then
     eligible := false; reason := 'The other booking does not fit within one table.';
   elsif requester.side <> target.side or (requester_table <= 20) <> (p_target_table <= 20) then
     eligible := false; reason := 'Tables can only be exchanged on the same wedding side.';
@@ -207,7 +230,7 @@ begin
         select available.seat,
           case when coalesce(requester_pref.wheelchair_required, false) and available.seat = any(target_accessible)
             then 0 else 1 end as priority
-        from generate_series(1, 10) available(seat)
+        from generate_series(1, 8) available(seat)
         order by priority, available.seat
         limit requester_count
       ) candidate
@@ -225,7 +248,7 @@ begin
         select available.seat,
           case when coalesce(target_pref.wheelchair_required, false) and available.seat = any(requester_accessible)
             then 0 else 1 end as priority
-        from generate_series(1, 10) available(seat)
+        from generate_series(1, 8) available(seat)
         order by priority, available.seat
         limit target_count
       ) candidate
@@ -284,8 +307,8 @@ begin
   from public.seats where booking_id = requester.id;
   select count(*), count(distinct booking_id) into receiver_count, receiver_families
   from public.seats where table_id = p_target_table;
-  if requester_count not between 1 and 10 or requester_table is null or requester_table_count <> 1 then raise exception 'Your booking must have 1–10 guests assigned to a single table'; end if;
-  if receiver_families <> 1 or receiver_count not between 1 and 10 then raise exception 'The selected table must belong exclusively to one family with 1–10 guests'; end if;
+  if requester_count not between 1 and 8 or requester_table is null or requester_table_count <> 1 then raise exception 'Your booking must have 1â€“8 guests assigned to a single table'; end if;
+  if receiver_families <> 1 or receiver_count not between 1 and 8 then raise exception 'The selected table must belong exclusively to one family with 1â€“8 guests'; end if;
   if not exists (select 1 from public.seats where table_id = p_target_table and booking_id = receiver.id) then
     raise exception 'The selected table assignment changed. Choose a table again';
   end if;
@@ -448,7 +471,7 @@ begin
     from public.seats where table_id = request_row.requester_table_id;
   select count(*), count(distinct booking_id) into receiver_count, receiver_family_count
     from public.seats where table_id = request_row.target_table_id;
-  if requester_count not between 1 and 10 or receiver_count not between 1 and 10
+  if requester_count not between 1 and 8 or receiver_count not between 1 and 8
      or requester_family_count <> 1 or receiver_family_count <> 1 then
     raise exception 'Both families must fit exclusively at one table; no seats were changed';
   end if;
@@ -488,7 +511,7 @@ begin
       case when coalesce(requester_pref.wheelchair_required, false)
         and available.seat = any(coalesce((select accessible_seat_numbers from public.hall_table_config where table_id = request_row.target_table_id), '{}'))
       then 0 else 1 end as priority
-    from generate_series(1, 10) available(seat)
+    from generate_series(1, 8) available(seat)
     order by priority, available.seat limit requester_count
   ) seats;
   select array_agg(seat order by priority, seat) into receiver_seat_numbers
@@ -497,7 +520,7 @@ begin
       case when coalesce(receiver_pref.wheelchair_required, false)
         and available.seat = any(coalesce((select accessible_seat_numbers from public.hall_table_config where table_id = request_row.requester_table_id), '{}'))
       then 0 else 1 end as priority
-    from generate_series(1, 10) available(seat)
+    from generate_series(1, 8) available(seat)
     order by priority, available.seat limit receiver_count
   ) seats;
 
