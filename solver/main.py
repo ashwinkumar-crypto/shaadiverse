@@ -48,7 +48,7 @@ class TableOption(BaseModel):
     side: Literal["Bride", "Groom"]
     zone_id: Literal["stage", "middle", "last"]
     temperature_c: float
-    available_seats: int = Field(ge=0, le=10)
+    available_seats: int = Field(ge=0, le=8)
     available_seat_numbers: list[int] = Field(default_factory=list)
     locked: bool = False
     locked_for: str | None = None
@@ -80,7 +80,7 @@ class NewBooking(BaseModel):
     rep: str = Field(min_length=1, max_length=120)
     phone: str = Field(min_length=7, max_length=20)
     side: Literal["Bride", "Groom"]
-    guest_names: list[str] = Field(min_length=1, max_length=10)
+    guest_names: list[str] = Field(min_length=1, max_length=8)
     preferences: Preferences = Field(default_factory=Preferences)
 
 
@@ -178,10 +178,10 @@ def _solve_options(request: SolveRequest) -> list[dict]:
     for table in request.tables:
         if (
             len(set(table.available_seat_numbers)) != len(table.available_seat_numbers)
-            or any(seat < 1 or seat > 10 for seat in table.available_seat_numbers)
+            or any(seat < 1 or seat > 8 for seat in table.available_seat_numbers)
             or table.available_seats != len(table.available_seat_numbers)
             or len(set(table.accessible_seat_numbers)) != len(table.accessible_seat_numbers)
-            or any(seat < 1 or seat > 10 for seat in table.accessible_seat_numbers)
+            or any(seat < 1 or seat > 8 for seat in table.accessible_seat_numbers)
         ):
             raise HTTPException(status_code=422, detail=f"Table {table.id} has an invalid seat map")
 

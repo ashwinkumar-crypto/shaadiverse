@@ -8,7 +8,7 @@ create table bookings (
   side text not null check (side in ('Bride','Groom')),
   created_at timestamptz default now());
 create table seats (
-  table_id int references tables, seat int check (seat between 1 and 10),
+  table_id int references tables, seat int check (seat between 1 and 8),
   booking_id uuid not null references bookings on delete cascade,
   primary key (table_id, seat));  -- one reservation per seat
 

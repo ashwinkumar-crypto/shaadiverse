@@ -5,9 +5,11 @@ import { QRCodeSVG } from "qrcode.react";
 import { awsEnabled, awsApi, awsHandleCallback, awsLogin, awsIdToken } from "./awsAdapter.js";
 const HallGlbViewer = lazy(() => import("./components/HallGlbViewer.jsx"));
 const SeatPovViewer = lazy(() => import("./components/SeatPovViewer.jsx"));
+const VenueOperations = lazy(() => import("./components/VenueOperations.jsx"));
 
 const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL?.trim();
 const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY?.trim();
+const GOOGLE_MAPS_API_KEY = import.meta.env.VITE_GOOGLE_MAPS_API_KEY?.trim();
 const SOLVER_URL = import.meta.env.VITE_SOLVER_URL?.trim();
 const WHATSAPP_API_URL = import.meta.env.VITE_WHATSAPP_API_URL?.trim();
 const HALL_GLB_URL = import.meta.env.VITE_HALL_GLB_URL?.trim() || "/banquet_hall_deck2_wooden_floor.glb";
@@ -18,21 +20,42 @@ const SEATING_ROWS = "ABCDE".split("");
 const two = (n) => String(n).padStart(2, "0");
 const sid = (n) => `T${two(Math.floor(n / 100))}-S${two(n % 100)}`;
 const C = { free: "#2e7d4f", taken: "#b3261e", mine: "#d4a938", off: "#9a9590" };
+const tableWeatherReport = (tableId, baseTemperature = 24) => {
+  const localId = tableId <= 20 ? tableId : tableId - 20;
+  const row = Math.floor((localId - 1) / 4);
+  const column = (localId - 1) % 4;
+  const corner = (row === 0 || row === 4) && (column === 0 || column === 3);
+  const middle = row >= 1 && row <= 3 && column >= 1 && column <= 2;
+  const variation = ((((tableId * 7) % 11) - 5) / 10);
+  const temperature = corner
+    ? baseTemperature - 2.5 + variation
+    : middle
+      ? baseTemperature + variation * 0.5
+      : baseTemperature + 0.8 + variation;
+  const conditions = ["Mostly clear", "Partly cloudy", "Clear", "Light breeze"];
+  return {
+    temperature: Number(temperature.toFixed(1)),
+    condition: conditions[tableId % conditions.length],
+    classification: corner ? "Cool" : middle ? "Medium" : "Moderate",
+  };
+};
 const blank = {
   family: "", rep: "", phone: "", side: "Bride", people: 2,
   grandparents_seating: false, wheelchair_required: false,
   temperature_preference: "none", family_grouping: "together", additional_requirements: "",
 };
 
-function SeatTable({ table, state, onSeat, selected, onFocus, config, zone, heatmap }) {
+function SeatTable({ table, state, onSeat, selected, onFocus, onView, config, zone, heatmap, comfort, tableReport }) {
   const temperatureColor = heatmap && zone ? ` heat-${zone.id}` : "";
   return (
-    <section className={`seat-table${selected ? " is-focused" : ""}${temperatureColor}`}>
-      <button className="table-label" type="button" onClick={onFocus} aria-label={`Focus table ${two(table)}${config?.step_free_route ? ", accessible route" : ""}`}>
+    <section className={`seat-table${selected ? " is-focused" : ""}${temperatureColor}${comfort ? ` comfort-${comfort}` : ""}`}>
+      <button className="table-label" type="button" onClick={() => { onFocus(); onView(table); }} aria-label={`View table ${two(table)}${config?.step_free_route ? ", accessible route" : ""}`}>
         <span>{config?.step_free_route && config?.circulation_clearance_cm >= 90 ? "♿" : "Table"}</span>{two(table)}
       </button>
+      {tableReport && <b className={`table-temperature ${tableReport.classification.toLowerCase()}`}>{tableReport.temperature.toFixed(1)}°C</b>}
+      {comfort && <b className={`table-comfort-tag ${comfort}`}>{comfort === "warm" ? "Warm" : "Cool"}</b>}
       <div className="seat-orbit">
-        {Array.from({ length: 10 }, (_, i) => {
+        {Array.from({ length: 8 }, (_, i) => {
           const number = table * 100 + i + 1;
           const seatState = state(number);
           const accessible = config?.accessible_seat_numbers?.includes(i + 1);
@@ -46,7 +69,7 @@ function SeatTable({ table, state, onSeat, selected, onFocus, config, zone, heat
               disabled={seatState !== "free" && seatState !== "mine"}
               aria-label={`${sid(number)} ${seatState}${accessible ? ", accessible seat" : ""}`}
               title={`${sid(number)} · ${seatState}${accessible ? " · wheelchair accessible" : ""}`}
-              onClick={() => onSeat(number)}
+              onClick={() => { onSeat(number); onView(table, i + 1); }}
             >
               {accessible ? "♿" : i + 1}
             </button>
@@ -122,6 +145,8 @@ function App() {
   const [verifyResult, setVerifyResult] = useState(null);
   const [verificationToken, setVerificationToken] = useState("");
   const [awsStatus, setAwsStatus] = useState(null);
+  const [venueWeather, setVenueWeather] = useState(null);
+  const [venueWeatherStatus, setVenueWeatherStatus] = useState("");
 
   const load = async () => {
     if (awsEnabled()) {
@@ -208,6 +233,26 @@ function App() {
     return () => { db.removeChannel(ch); };
   }, []);
 
+  useEffect(() => {
+    if (!GOOGLE_MAPS_API_KEY || !db) return;
+    db.from("venue_operations").select("config").eq("id", 1).maybeSingle().then(({ data }) => {
+      const venue = data?.config;
+      if (!venue?.latitude || !venue?.longitude) return;
+      fetch(`https://weather.googleapis.com/v1/currentConditions:lookup?location.latitude=${encodeURIComponent(venue.latitude)}&location.longitude=${encodeURIComponent(venue.longitude)}&key=${encodeURIComponent(GOOGLE_MAPS_API_KEY)}`)
+        .then(async (response) => {
+          const payload = await response.json();
+          if (!response.ok) throw new Error(payload?.error?.message || "Could not load venue weather.");
+          setVenueWeather(payload);
+        })
+        .catch((error) => setVenueWeatherStatus(error.message));
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!selectedSeatView) return;
+    requestAnimationFrame(() => document.querySelector(".seat-pov-panel")?.scrollIntoView({ behavior: "smooth", block: "start" }));
+  }, [selectedSeatView]);
+
   const taken = new Map(seats.map((s) => [s.table_id * 100 + s.seat, s.booking_id]));
   const locked = (t) => {
     const r = tables[t - 1];
@@ -215,6 +260,42 @@ function App() {
   };
   const configFor = (tableId) => tableConfig.find((row) => row.table_id === tableId);
   const zoneFor = (tableId) => zones.find((zone) => zone.id === configFor(tableId)?.zone_id);
+  const tableZoneFor = (tableId) => {
+    const configured = zoneFor(tableId);
+    if (configured && Number.isFinite(Number(configured.temperature_c))) return configured;
+    const report = tableWeatherReport(tableId, 24);
+    return { id: `estimated-${tableId}`, label: `${report.classification} · Estimated`, temperature_c: report.temperature, warning_threshold_c: 30 };
+  };
+  const chairNameForTable = (tableId, seatNumber = 1) => {
+    const mappedChair = Object.entries(configFor(tableId)?.glb_seat_objects || {}).find(([seat]) => Number(seat) === Number(seatNumber))?.[1];
+    if (mappedChair && /^Table_[LR]\d+_Chair_\d+$/.test(mappedChair)) return mappedChair;
+    const sideIndex = tableId <= 20 ? tableId - 1 : tableId - 21;
+    const side = tableId <= 20 ? "L" : "R";
+    const row = Math.floor(sideIndex / 4);
+    const column = (sideIndex % 4) + 1;
+    return `Table_${side}${(row + 1) * 10 + column}_Chair_${seatNumber}`;
+  };
+  const openTableView = (tableId, seatNumber = 1) => {
+    setOpen(tableId);
+    const mappedChair = Object.entries(configFor(tableId)?.glb_seat_objects || {}).find(([seat]) => Number(seat) === Number(seatNumber))?.[1];
+    setSelectedSeatView({
+      tableId,
+      seatNumber,
+      objectName: mappedChair && /^Table_[LR]\d+_Chair_\d+$/.test(mappedChair) ? mappedChair : chairNameForTable(tableId, seatNumber),
+      label: `Table ${two(tableId)} · Chair ${seatNumber}`,
+    });
+  };
+  let venueComfortConfig = {};
+  try {
+    venueComfortConfig = JSON.parse(localStorage.getItem("shaadiverse_venue_operations") || "{}");
+  } catch {
+    venueComfortConfig = {};
+  }
+  const comfortFor = (tableId) => {
+    if (venueComfortConfig.warmTables?.includes(tableId)) return "warm";
+    if (venueComfortConfig.coldTables?.includes(tableId)) return "cold";
+    return null;
+  };
   const wrongSide = (t) => (form.side === "Bride") !== t <= 20;
   const state = (n) => {
     if (picked.includes(n)) return "mine";
@@ -228,7 +309,7 @@ function App() {
     const config = configFor(Math.floor(n / 100));
     return config?.step_free_route && config.circulation_clearance_cm >= 90 && config.accessible_seat_numbers?.includes(n % 100);
   });
-  const focusedZone = zoneFor(open);
+  const focusedZone = tableZoneFor(open);
   const focusedTableConfig = configFor(open);
   const isTemperatureWarning = (zone) => zone && (
     zone.temperature_c >= zone.warning_threshold_c
@@ -496,8 +577,8 @@ function App() {
   };
   const solveLastMinute = async () => {
     if (!SOLVER_URL) return setSolverMessage("Set VITE_SOLVER_URL to the deployed FastAPI solver URL.");
-    if (Number(solverForm.people) > 10 || Number(solverForm.people) < 1) {
-      return setSolverMessage("The optimizer places one new family of 1–10 guests at a single table.");
+    if (Number(solverForm.people) > 8 || Number(solverForm.people) < 1) {
+      return setSolverMessage("The optimizer places one new family of 1–8 guests at a single table.");
     }
     const names = Array.from({ length: Number(solverForm.people) }, (_, index) => `Guest ${index + 1}`);
     const { data: sessionData, error: sessionError } = await db.auth.getSession();
@@ -512,8 +593,8 @@ function App() {
       side: tableId <= 20 ? "Bride" : "Groom",
       zone_id: configFor(tableId)?.zone_id || "middle",
       temperature_c: zoneFor(tableId)?.temperature_c ?? 24,
-      available_seats: Math.max(0, 10 - counts[tableId - 1]),
-      available_seat_numbers: Array.from({ length: 10 }, (_, index) => index + 1)
+      available_seats: Math.max(0, 8 - counts[tableId - 1]),
+      available_seat_numbers: Array.from({ length: 8 }, (_, index) => index + 1)
         .filter((seatNumber) => !taken.has(tableId * 100 + seatNumber)),
       locked: tables[tableId - 1]?.locked || false,
       locked_for: tables[tableId - 1]?.locked_for || null,
@@ -634,9 +715,9 @@ function App() {
 
   const counts = TABLES.map((t) => seats.filter((s) => s.table_id === t).length);
   const bySide = (bride) => seats.filter((s) => (s.table_id <= 20) === bride).length;
-  const stats = [["Total capacity", 400], ["Total tables", 40], ["Confirmed guests", seats.length], ["Remaining seats", 400 - seats.length],
-    ["Available tables", counts.filter((c, i) => !c && !tables[i]?.locked).length], ["Full tables", counts.filter((c) => c === 10).length],
-    ["Partly filled", counts.filter((c) => c > 0 && c < 10).length], ["Bride side", bySide(true)], ["Groom side", bySide(false)]];
+  const stats = [["Total capacity", 320], ["Total tables", 40], ["Confirmed guests", seats.length], ["Remaining seats", 320 - seats.length],
+    ["Available tables", counts.filter((c, i) => !c && !tables[i]?.locked).length], ["Full tables", counts.filter((c) => c === 8).length],
+    ["Partly filled", counts.filter((c) => c > 0 && c < 8).length], ["Bride side", bySide(true)], ["Groom side", bySide(false)]];
 
   return (
     <main>
@@ -736,46 +817,6 @@ function App() {
             </label>}
           </section>
         </section>
-        <section className="seating-card glb-rsvp-card">
-          <div className="booking-heading">
-            <p className="eyebrow">Optional 3D hall view</p>
-            <h2>Choose by the hall model</h2>
-            <p>Click a chair to preview the view from that seat. Configure object mappings in Admin before using 3D clicks to book database seats.</p>
-          </div>
-          {HALL_GLB_URL ? <Suspense fallback={<p className="glb-viewer-message">Loading GLB integration…</p>}>
-              <HallGlbViewer
-                src={HALL_GLB_URL}
-                tableConfig={tableConfig}
-                zones={zones}
-                heatmap={heatmap}
-                onSelect={setOpen}
-                onSeatView={(objectName) => {
-                  const match = /^Table_([LR]\d+)_Chair_(\d+)$/.exec(objectName);
-                  setSelectedSeatView({
-                    objectName,
-                    label: match ? `Table ${match[1]} · Seat ${match[2]}` : objectName,
-                  });
-                }}
-                onSeatSelect={(tableId, seatNumber, objectName) => {
-                  toggle(tableId * 100 + seatNumber);
-                  setSelectedSeatView({
-                    tableId, seatNumber, objectName,
-                    label: sid(tableId * 100 + seatNumber),
-                  });
-                }}
-              />
-            </Suspense> :
-            <p className="glb-viewer-message">Could not resolve the supplied hall GLB. The existing 2D seating map remains available below.</p>}
-          {selectedSeatView && <div className="seat-pov-panel">
-            <div className="seat-pov-heading">
-              <h3>View from {selectedSeatView.label}</h3>
-              <button type="button" className="secondary-button" onClick={() => setSelectedSeatView(null)}>Close seat view</button>
-            </div>
-            <Suspense fallback={<p className="glb-status">Loading seat-level viewer…</p>}>
-              <SeatPovViewer src="/banquet_hall_viewer.html" chairName={selectedSeatView.objectName} />
-            </Suspense>
-          </div>}
-        </section>
         <section className="seating-card">
           <div className="seat-legend">
             <span><i className="legend-dot free" />Available</span>
@@ -785,6 +826,28 @@ function App() {
             <span><i className="legend-dot accessible-legend" />Accessible</span>
             <button type="button" className="heatmap-toggle" onClick={() => setHeatmap((value) => !value)}>{heatmap ? "Hide temperature map" : "Show temperature map"}</button>
           </div>
+          {selectedSeatView && <div className="seat-pov-panel">
+            <div className="seat-pov-heading">
+              <h3>View from {selectedSeatView.label}</h3>
+              <button type="button" className="secondary-button" onClick={() => setSelectedSeatView(null)}>Close table view</button>
+            </div>
+            {venueWeatherStatus && <p className="temperature-warning" role="alert">{venueWeatherStatus}</p>}
+            {(() => {
+              const report = tableWeatherReport(open, Number(venueWeather?.temperature?.degrees) || 24);
+              return (
+                <div className="table-weather-report">
+                  <strong>Table {two(open)} · {report.condition}</strong>
+                  <b>{report.temperature.toFixed(1)} °C</b>
+                  <span>{report.classification} table temperature · simulated per-table report</span>
+                  <span>{report.classification === "Cool" ? "Corner location: cooler than the hall centre." : report.classification === "Medium" ? "Centre location: medium/moderate temperature." : "Outer or intermediate location: moderate temperature variation."}</span>
+                  {venueWeather && <span>Venue weather: {venueWeather.temperature?.degrees ?? "—"} °C · Wind {venueWeather.wind?.speed?.value ?? "—"} km/h</span>}
+                </div>
+              );
+            })()}
+            <Suspense fallback={<p className="glb-status">Loading table-level view…</p>}>
+              <SeatPovViewer src="/banquet_hall_viewer.html" chairName={selectedSeatView.objectName} />
+            </Suspense>
+          </div>}
           <aside className="focused-table-info">
             <strong>Table {two(open)}</strong>
             {focusedZone ? <>
@@ -793,7 +856,7 @@ function App() {
                 Temperature warning before booking: {[...new Set([...(isTemperatureWarning(focusedZone) ? [focusedZone.label] : []), ...selectedWarningZones.map((zone) => zone.label)])].join(", ")} may not suit the selected preference.
               </b>}
               <span>{focusedTableConfig?.step_free_route && focusedTableConfig.circulation_clearance_cm >= 90 ? "Verified step-free route and circulation clearance" : "No verified accessible route recorded"}</span>
-            </> : <span>Table temperatures appear after the enhancement migration is applied.</span>}
+            </> : <span>Table temperatures are estimated when no configured zone is available.</span>}
           </aside>
           <div className="seating-scroll">
             <div className="seating-map">
@@ -816,13 +879,13 @@ function App() {
                       <span className="row-label" aria-label={`Row ${row}`}>{row}</span>
                       <div className="side-seats bride-seats">
                         {brideTables.map((table) => (
-                          <SeatTable key={table} table={table} state={state} onSeat={toggle} selected={open === table} onFocus={() => setOpen(table)} config={configFor(table)} zone={zoneFor(table)} heatmap={heatmap} />
+                          <SeatTable key={table} table={table} state={state} onSeat={toggle} selected={open === table} onFocus={() => setOpen(table)} onView={openTableView} config={configFor(table)} zone={zoneFor(table)} heatmap={heatmap} comfort={comfortFor(table)} tableReport={tableWeatherReport(table, Number(venueWeather?.temperature?.degrees) || 24)} />
                         ))}
                       </div>
                       <div className="center-aisle" aria-hidden="true" />
                       <div className="side-seats groom-seats">
                         {groomTables.map((table) => (
-                          <SeatTable key={table} table={table} state={state} onSeat={toggle} selected={open === table} onFocus={() => setOpen(table)} config={configFor(table)} zone={zoneFor(table)} heatmap={heatmap} />
+                          <SeatTable key={table} table={table} state={state} onSeat={toggle} selected={open === table} onFocus={() => setOpen(table)} onView={openTableView} config={configFor(table)} zone={zoneFor(table)} heatmap={heatmap} comfort={comfortFor(table)} tableReport={tableWeatherReport(table, Number(venueWeather?.temperature?.degrees) || 24)} />
                         ))}
                       </div>
                     </div>
@@ -863,7 +926,7 @@ function App() {
             <strong>{exchangeBooking.family}</strong>
             <span>Your current table: T{two(exchangeBooking.current_table)}</span>
             <span>{exchangeBooking.guest_count} guests · {exchangeBooking.seats?.join(", ") || "seat numbers unavailable"}</span>
-            <span>{exchangeBooking.zone_label || "Temperature zone not configured"}{exchangeBooking.temperature_c != null ? ` · ${exchangeBooking.temperature_c}°C` : ""}</span>
+            <span>{exchangeBooking.zone_label || tableZoneFor(exchangeBooking.current_table).label}{exchangeBooking.temperature_c != null ? ` · ${exchangeBooking.temperature_c}°C` : ` · ${tableZoneFor(exchangeBooking.current_table).temperature_c.toFixed(1)}°C`}</span>
           </div>}
           <div className="exchange-map-shell">
             <div className="exchange-map-legend">
@@ -880,12 +943,12 @@ function App() {
                     const occupancy = counts[tableId - 1] || 0;
                     const own = exchangeBooking?.current_table === tableId;
                     const selected = exchangeSelectedTable === tableId;
-                    const zone = zoneFor(tableId);
+                    const zone = tableZoneFor(tableId);
                     return <button type="button" key={tableId} aria-pressed={selected}
                       className={`exchange-map-table ${own ? "current" : occupancy ? "occupied" : "available"}${selected ? " selected" : ""}`}
                       onClick={() => selectExchangeTable(tableId)}>
-                      <strong>T{two(tableId)}</strong><small>{own ? "Your table" : `${occupancy}/10 seats`}</small>
-                      <small>{zone ? `${zone.temperature_c}°C` : "No zone"}</small>
+                      <strong>T{two(tableId)}</strong><small>{own ? "Your table" : `${occupancy}/8 seats`}</small>
+                      <small>{zone.temperature_c.toFixed(1)}°C · {zone.label.split(" · ")[0]}</small>
                     </button>;
                   })}</div>
                   <div className="exchange-map-aisle" aria-hidden="true" />
@@ -893,12 +956,12 @@ function App() {
                     const occupancy = counts[tableId - 1] || 0;
                     const own = exchangeBooking?.current_table === tableId;
                     const selected = exchangeSelectedTable === tableId;
-                    const zone = zoneFor(tableId);
+                    const zone = tableZoneFor(tableId);
                     return <button type="button" key={tableId} aria-pressed={selected}
                       className={`exchange-map-table ${own ? "current" : occupancy ? "occupied" : "available"}${selected ? " selected" : ""}`}
                       onClick={() => selectExchangeTable(tableId)}>
-                      <strong>T{two(tableId)}</strong><small>{own ? "Your table" : `${occupancy}/10 seats`}</small>
-                      <small>{zone ? `${zone.temperature_c}°C` : "No zone"}</small>
+                      <strong>T{two(tableId)}</strong><small>{own ? "Your table" : `${occupancy}/8 seats`}</small>
+                      <small>{zone.temperature_c.toFixed(1)}°C · {zone.label.split(" · ")[0]}</small>
                     </button>;
                   })}</div>
                 </div>;
@@ -907,8 +970,8 @@ function App() {
           </div>
           {exchangeSelectedTable && <div className="exchange-table-info" aria-live="polite">
             <h3>Table T{two(exchangeSelectedTable)}</h3>
-            <p>Occupancy: {counts[exchangeSelectedTable - 1] || 0}/10 · Available seats: {10 - (counts[exchangeSelectedTable - 1] || 0)}</p>
-            <p>Temperature: {zoneFor(exchangeSelectedTable)?.label || "Zone not configured"} · {zoneFor(exchangeSelectedTable)?.temperature_c ?? "—"}°C</p>
+            <p>Occupancy: {counts[exchangeSelectedTable - 1] || 0}/8 · Available seats: {8 - (counts[exchangeSelectedTable - 1] || 0)}</p>
+            <p>Temperature: {tableZoneFor(exchangeSelectedTable).label} · {tableZoneFor(exchangeSelectedTable).temperature_c.toFixed(1)}°C</p>
             {!exchangeBooking && <p>Verify your booking to check exchange eligibility.</p>}
             {exchangeBooking && exchangeSelectedTable === exchangeBooking.current_table && <p>This is your current table, not a destination.</p>}
             {exchangeBusy && <p>Checking this table...</p>}
@@ -976,19 +1039,19 @@ function App() {
           <button key={t.id} onClick={() => {
             const who = t.locked ? null : window.prompt("Reserve for which family? Leave empty to block everyone.");
             if (t.locked || who !== null) run(db.from("tables").update({ locked: !t.locked, locked_for: who?.trim() || null }).eq("id", t.id));
-          }}>Table {two(t.id)}: {counts[t.id - 1]}/10 {t.locked ? `🔒 ${t.locked_for || ""}` : ""}</button>
+          }}>Table {two(t.id)}: {counts[t.id - 1]}/8 {t.locked ? `🔒 ${t.locked_for || ""}` : ""}</button>
         ))}</div>
         <section className="admin-section">
           <h2>3D hall and GLB mapping</h2>
-          <p>The supplied banquet hall model is loaded locally. Map the exact GLB node names to existing tables below. This model contains 50 tables with 8 chair nodes each, while the RSVP system has 40 tables with 10 seats; confirm the physical mapping before enabling model-based seat selection. Unmapped chairs still open their seat-level view.</p>
+          <p>The supplied banquet hall model is loaded locally. Map exact GLB node names to the 40 RSVP tables below. The model has 8 chair nodes per table and the RSVP system is configured for 8 seats per table.</p>
           {HALL_GLB_URL ? <Suspense fallback={<p className="glb-viewer-message">Loading GLB integration…</p>}>
               <HallGlbViewer src={HALL_GLB_URL} tableConfig={tableConfig} zones={zones} heatmap={heatmap} onSelect={setOpen} />
             </Suspense> :
             <p className="glb-viewer-message">The supplied hall model URL could not be resolved. Check VITE_HALL_GLB_URL.</p>}
           <div className="focused-table-info">
             <strong>Selected table T{two(open)}</strong>
-            <span>{zoneFor(open)?.label || "Zone not set"} · {zoneFor(open)?.temperature_c ?? "—"}°C</span>
-            <span>{counts[open - 1]}/10 occupied</span>
+            <span>{tableZoneFor(open).label} · {tableZoneFor(open).temperature_c.toFixed(1)}°C</span>
+            <span>{counts[open - 1]}/8 occupied</span>
             <button type="button" className="heatmap-toggle" onClick={() => setHeatmap((value) => !value)}>{heatmap ? "Hide temperature overlays" : "Show temperature overlays"}</button>
           </div>
           <details>
@@ -1002,9 +1065,9 @@ function App() {
                   try {
                     const mapping = JSON.parse(event.target.value || "{}");
                     if (!mapping || Array.isArray(mapping) || typeof mapping !== "object"
-                      || Object.entries(mapping).some(([seatNumber, objectName]) => !/^(?:[1-9]|10)$/.test(seatNumber) || typeof objectName !== "string" || !objectName.trim())
+                      || Object.entries(mapping).some(([seatNumber, objectName]) => !/^[1-8]$/.test(seatNumber) || typeof objectName !== "string" || !objectName.trim())
                       || new Set(Object.values(mapping)).size !== Object.keys(mapping).length) {
-                      setMsg("Seat object mapping must be a JSON object with unique GLB node names and seat keys 1–10.");
+                      setMsg("Seat object mapping must be a JSON object with unique GLB node names and seat keys 1–8.");
                       return;
                     }
                     updateTableConfig(config.table_id, { glb_seat_objects: mapping });
@@ -1018,8 +1081,8 @@ function App() {
                 <td><input defaultValue={(config.accessible_seat_numbers || []).join(", ")} aria-label={`Accessible seat numbers for table ${config.table_id}`} placeholder="e.g. 1, 2" onBlur={(event) => {
                   const raw = event.target.value.trim();
                   const values = raw ? raw.split(",").map((value) => Number(value.trim())) : [];
-                  if (values.some((value) => !Number.isInteger(value) || value < 1 || value > 10) || new Set(values).size !== values.length) {
-                    setMsg("Accessible seat numbers must be unique values from 1 to 10.");
+                  if (values.some((value) => !Number.isInteger(value) || value < 1 || value > 8) || new Set(values).size !== values.length) {
+                    setMsg("Accessible seat numbers must be unique values from 1 to 8.");
                     return;
                   }
                   updateTableConfig(config.table_id, { accessible_seat_numbers: values });
@@ -1035,6 +1098,10 @@ function App() {
             <p className="small-note">Only mark accessibility after physically confirming the seat location, continuous step-free route, and at least 90 cm circulation clearance. No tables are assumed accessible by default.</p>
           </details>
         </section>
+
+        <Suspense fallback={<section className="admin-section"><p>Loading venue tools...</p></section>}>
+          <VenueOperations apiKey={GOOGLE_MAPS_API_KEY} db={db} admin />
+        </Suspense>
 
         <section className="admin-section">
           <h2>Temperature zones</h2>
@@ -1082,8 +1149,8 @@ function App() {
             <label>Representative<input value={solverForm.rep} onChange={(event) => setSolverForm({ ...solverForm, rep: event.target.value })} /></label>
             <label>Phone<input value={solverForm.phone} onChange={(event) => setSolverForm({ ...solverForm, phone: event.target.value })} /></label>
             <label>Wedding side<select value={solverForm.side} onChange={(event) => setSolverForm({ ...solverForm, side: event.target.value })}><option>Bride</option><option>Groom</option></select></label>
-            <label>Guest count<input type="number" min="1" max="10" value={solverForm.people} onChange={(event) => {
-              const people = Math.max(1, Math.min(10, Number(event.target.value) || 1));
+            <label>Guest count<input type="number" min="1" max="8" value={solverForm.people} onChange={(event) => {
+              const people = Math.max(1, Math.min(8, Number(event.target.value) || 1));
               setSolverForm({ ...solverForm, people });
             }} /></label>
           </div>
@@ -1142,7 +1209,7 @@ function App() {
               const config = configFor(tableId);
               return <tr key={tableId}>
                 <td>T{two(tableId)}</td><td>{tableId <= 20 ? "Bride" : "Groom"}</td><td>{zoneFor(tableId)?.label || "—"}</td>
-                <td>{zoneFor(tableId)?.temperature_c ?? "—"}</td><td>{counts[tableId - 1]}/10</td>
+                <td>{zoneFor(tableId)?.temperature_c ?? "—"}</td><td>{counts[tableId - 1]}/8</td>
                 <td>{tableFamilies.map((booking) => booking.family).join(", ") || "—"}</td>
                 <td>{(config?.accessible_seat_numbers || []).map((seat) => `S${two(seat)}`).join(", ") || "Not configured"}</td>
                 <td>{config?.step_free_route ? `${config.circulation_clearance_cm} cm · ${config.route_description || "route verified"}` : "Not verified"}</td>
@@ -1242,6 +1309,12 @@ button:disabled{cursor:not-allowed;opacity:.65}
 .table-label{position:absolute;z-index:1;top:50%;left:50%;display:flex;width:44px;height:44px;flex-direction:column;align-items:center;justify-content:center;transform:translate(-50%,-50%);padding:0;border:1px solid #e5e9e2;border-radius:50%;background:#fff;color:#43594a;font:600 15px "Cormorant Garamond",Georgia,serif}
 .table-label span{color:#8a968c;font:500 7px "DM Sans",Arial,sans-serif;letter-spacing:.06em;text-transform:uppercase}
 .table-label:hover{border-color:#9bb39e;color:var(--green-dark)}
+.table-comfort-tag{position:absolute;z-index:3;right:-8px;top:8px;padding:2px 5px;border-radius:999px;background:#fff;color:#754;box-shadow:0 1px 5px #0002;font-size:8px}
+.table-comfort-tag.warm{background:#fff0d8;color:#9a5420}
+.table-comfort-tag.cold{background:#dceefa;color:#28627d}
+.table-temperature{position:absolute;z-index:3;left:-10px;bottom:8px;padding:2px 5px;border:1px solid #dfe7dd;border-radius:999px;background:#fff;color:#405c48;box-shadow:0 1px 5px #0002;font-size:8px}
+.table-temperature.cool{color:#28627d;background:#edf8ff}
+.table-temperature.medium{color:#76521f;background:#fff8e8}
 .seat-orbit{position:absolute;inset:0}
 .seat{position:absolute;display:grid;width:22px;height:22px;place-items:center;transform:translate(-50%,-50%);padding:0;border:1px solid #66a77a;border-radius:6px;background:#fff;color:#477555;font-size:9px;font-weight:600;transition:box-shadow .14s,background .14s}
 .seat.free:hover{z-index:2;box-shadow:0 2px 7px #456d4c35}
@@ -1366,6 +1439,44 @@ table{width:100%;border-collapse:collapse}td,th{padding:10px;border-bottom:1px s
 .admin-section .hall{margin:10px 0}
 .admin-section .row{justify-content:flex-start}
 .admin-section .stats{margin-top:10px}
+.venue-weather{max-width:760px;text-align:left}
+.venue-weather h2{text-align:center}
+.venue-coordinate-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:18px 0}
+.venue-coordinate-grid label{display:grid;gap:6px;color:#58665d;font-size:11px;font-weight:700;letter-spacing:.04em;text-transform:uppercase}
+.venue-actions{display:flex;justify-content:center;gap:8px;margin-bottom:16px}
+.venue-actions button{margin:0}
+.venue-condition-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:16px}
+.venue-condition-grid article{display:flex;min-height:130px;flex-direction:column;align-items:center;justify-content:center;gap:7px;padding:14px;border:1px solid var(--line);border-radius:12px;background:#fafbf8;text-align:center}
+.venue-condition-grid strong{color:#405c48}
+.venue-condition-grid span{font:600 1.7rem "Cormorant Garamond",Georgia,serif}
+.venue-condition-grid small{color:var(--muted)}
+.venue-elevation{text-align:center}
+.venue-operations{max-width:760px;text-align:left}
+.venue-operations.venue-admin{max-width:none}
+.venue-address{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px;align-items:end}
+.venue-address label,.window-mark-controls label{display:grid;gap:6px;color:#58665d;font-size:11px;font-weight:700;letter-spacing:.04em;text-transform:uppercase}
+.venue-address button,.venue-operations button{padding:9px 14px;border:1px solid var(--green);border-radius:999px;background:var(--green-dark);color:#fff}
+.venue-status{padding:10px;border-radius:8px;background:#f4f7f2;color:#405c48}
+.venue-weather-summary{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:14px 0}
+.venue-weather-summary>div{display:flex;min-height:88px;flex-direction:column;align-items:center;justify-content:center;gap:5px;padding:8px;border:1px solid var(--line);border-radius:10px;background:#fafbf8;text-align:center}
+.venue-weather-summary b{font:600 1.35rem "Cormorant Garamond",Georgia,serif}
+.venue-weather-summary span{color:var(--muted);font-size:11px}
+.window-mark-controls{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:12px 0}
+.window-mark-controls select,.window-mark-controls input{min-height:40px}
+.hall-photo-marking{position:relative;margin:12px 0;border:1px solid var(--line);overflow:hidden}
+.hall-photo-marking img{display:block;width:100%;max-height:520px;object-fit:contain;cursor:crosshair}
+.window-marker{position:absolute;width:24px;height:24px;transform:translate(-50%,-50%);border:2px solid #fff;border-radius:50%;background:#d39a2f;color:#fff;font-size:9px;font-weight:800;text-align:center;line-height:21px;pointer-events:none}
+.mark-list{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
+.mark-list>span{padding:7px;border:1px solid var(--line);border-radius:8px;background:#fafbf8;font-size:12px}
+.mark-list button{margin-left:6px;padding:3px 7px!important}
+.venue-table-status{margin-top:14px;padding:12px;border:1px solid var(--line);border-radius:10px;background:#fafbf8}
+.comfort-choice{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
+.comfort-choice button.selected{outline:3px solid #c8a875}
+.table-weather-report{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:5px 12px;margin:12px 0;padding:12px;border:1px solid #dfe7dd;border-radius:10px;background:#f8faf6}
+.table-weather-report strong,.table-weather-report span{grid-column:1}
+.table-weather-report b{grid-column:2;grid-row:1/3;font:600 1.8rem "Cormorant Garamond",Georgia,serif;color:#405c48}
+.table-weather-report span{color:#657269;font-size:12px}
+@media(max-width:520px){.venue-coordinate-grid,.venue-condition-grid{grid-template-columns:1fr}.venue-actions{flex-direction:column}.venue-actions button{width:100%}}
 @media(max-width:850px){main{padding:16px}.booking-fields{grid-template-columns:repeat(2,minmax(0,1fr))}.booking-fields label:first-child{grid-column:span 1}.booking-fields label:nth-child(3){grid-column:span 2}.booking-fields label:nth-child(4),.booking-fields label:nth-child(5){grid-column:span 1}header:before,header:after{width:10%}}
 @media(max-width:520px){main{padding:10px}.header-subtitle{max-width:230px;margin:7px auto 16px}header{padding:25px 12px 19px;border-radius:16px}.booking-panel{padding:20px 14px}.booking-fields{gap:9px}.booking-fields label{font-size:10px}.seat-legend{gap:10px 14px;font-size:11px}.seating-scroll{padding:18px 10px 8px}.seat-summary{justify-content:center;text-align:center}.confirm-button{width:100%}}
 @media print{header,.msg,.booking-fields,.seat-legend,.confirm-button{display:none}.seating-card,.booking-panel{box-shadow:none}}
